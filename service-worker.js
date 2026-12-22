@@ -1,4 +1,4 @@
-const CACHE_NAME = 'golf-score-cache-v9';
+const CACHE_NAME = 'golf-score-cache-v10';
 const ASSETS = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const ASSETS = [
   './js/calc.js',
   './js/ocr.js',
   './js/share.js',
+  './js/publish.js',
   './js/app.js',
   './manifest.json',
 ];
@@ -49,6 +50,8 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (event.request.method !== 'GET') return;
+  // GitHub API calls (carry the token) must never be cached by the SW.
+  if (url.hostname === 'api.github.com') return;
 
   event.respondWith(
     // GitHub Pages sends Cache-Control: max-age=600 on every asset, and a

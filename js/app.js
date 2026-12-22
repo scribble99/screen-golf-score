@@ -1,19 +1,78 @@
 let allGames = [];
 let lastResult = null;
+// readOnly = viewer device (no GitHub token): shows data/games.json from the
+// repo, never touches the local DB. Owner device (token saved) uses the local
+// DB and publishes every change.
+let readOnly = false;
+let remoteGames = [];
+let githubToken = '';
+let publishChain = Promise.resolve();
 
 async function init() {
-  await GolfDB.seedIfEmpty(SEED_GAMES);
-  await migrateSeedFields();
+  githubToken = await GolfDB.getSetting('githubToken', '');
+  if (!githubToken) {
+    const published = await fetchPublishedGames();
+    if (published) {
+      readOnly = true;
+      remoteGames = published;
+    }
+  }
+  if (!readOnly) {
+    await GolfDB.seedIfEmpty(SEED_GAMES);
+    await migrateSeedFields();
+  }
   const displayNames = await GolfDB.getSetting('displayNames', {});
   setPlayerDisplayNames(displayNames);
 
+  applyReadOnlyUI();
   await reloadGames();
   buildScoreInputs();
   wireTabs();
   wireForm();
   wireOcr();
   wireSettings();
-  await consumePendingShare();
+  if (!readOnly) {
+    await consumePendingShare();
+    if (githubToken && (await GolfDB.getSetting('publishDirty', false))) publishInBackground();
+  }
+}
+
+function getGames() {
+  return readOnly ? Promise.resolve(remoteGames) : GolfDB.getAllGames();
+}
+
+function applyReadOnlyUI() {
+  document.querySelector('.tab-btn[data-tab="add"]').style.display = readOnly ? 'none' : '';
+  document.getElementById('backupCard').style.display = readOnly ? 'none' : '';
+  document.getElementById('readOnlyBanner').style.display = readOnly ? '' : 'none';
+}
+
+function setSyncStatus(text, isError = false) {
+  const el = document.getElementById('syncStatus');
+  el.textContent = text;
+  el.classList.toggle('error', isError);
+  el.style.display = text ? '' : 'none';
+}
+
+// Pushes the current local games to GitHub. Calls are chained so rapid
+// edits never race on the file's sha; a failed/offline publish leaves a
+// "dirty" flag so it's retried on the next app launch or save.
+function publishInBackground() {
+  if (!githubToken) return;
+  publishChain = publishChain.then(async () => {
+    await GolfDB.setSetting('publishDirty', true);
+    setSyncStatus('GitHub에 게시 중...');
+    try {
+      await publishGamesToGithub(githubToken, await GolfDB.getAllGames());
+      await GolfDB.setSetting('publishDirty', false);
+      setSyncStatus('게시 완료 — 1~2분 뒤 공유 링크에 반영됩니다.');
+      setTimeout(() => setSyncStatus(''), 8000);
+    } catch (err) {
+      console.error(err);
+      setSyncStatus('게시 실패: ' + err.message + ' (다음 저장/실행 때 다시 시도합니다)', true);
+    }
+  });
+  return publishChain;
 }
 
 // seedIfEmpty only runs once (when the DB is empty), so anyone who had
@@ -33,7 +92,7 @@ async function migrateSeedFields() {
 }
 
 async function reloadGames() {
-  allGames = await GolfDB.getAllGames();
+  allGames = await getGames();
   lastResult = computeStats(allGames);
   renderStats(lastResult);
   renderCourseList();
@@ -172,7 +231,9 @@ function renderGameList() {
   sorted.forEach((g) => {
     html += `<tr><td>${g.date}</td><td>${g.course}</td><td>${g.yardage ? g.yardage.toLocaleString('ko-KR') : '-'}</td>`;
     PLAYERS.forEach((p) => (html += `<td>${fmtScore(g.scores[p.id])}</td>`));
-    html += `<td class="row-actions">
+    html += readOnly
+      ? '<td></td></tr>'
+      : `<td class="row-actions">
       <button data-action="edit" data-id="${g.id}">수정</button>
       <button data-action="delete" data-id="${g.id}">삭제</button>
     </td></tr>`;
@@ -252,6 +313,7 @@ async function deleteGame(id) {
   if (!confirm('이 경기 기록을 삭제할까요?')) return;
   await GolfDB.deleteGame(id);
   await reloadGames();
+  publishInBackground();
 }
 
 function wireForm() {
@@ -283,6 +345,7 @@ function wireForm() {
     document.getElementById('ocrStatus').textContent = '';
     await reloadGames();
     switchTab('stats');
+    publishInBackground();
   });
 
   document.getElementById('cancelEditBtn').addEventListener('click', () => {
@@ -433,7 +496,38 @@ function wireSettings() {
     }
     e.target.value = '';
     await reloadGames();
+    publishInBackground();
     alert('가져오기를 완료했습니다.');
+  });
+
+  // --- GitHub 게시 설정 ---
+  const tokenInput = document.getElementById('githubTokenInput');
+  const tokenState = document.getElementById('githubTokenState');
+  tokenState.textContent = githubToken
+    ? '게시 켜짐: 경기를 저장/수정/삭제하면 자동으로 GitHub에 게시됩니다.'
+    : '게시 꺼짐: 토큰을 저장하면 이 기기가 "관리자 기기"가 됩니다.';
+  document.getElementById('publishNowBtn').style.display = githubToken ? '' : 'none';
+  document.getElementById('removeTokenBtn').style.display = githubToken ? '' : 'none';
+
+  document.getElementById('saveTokenBtn').addEventListener('click', async () => {
+    const token = tokenInput.value.trim();
+    if (!token) return;
+    await GolfDB.setSetting('githubToken', token);
+    // The owner device's local DB becomes the source of truth, so make sure
+    // it gets published right after the reload.
+    await GolfDB.setSetting('publishDirty', true);
+    alert('토큰을 저장했습니다. 앱을 다시 불러옵니다.');
+    location.reload();
+  });
+
+  document.getElementById('removeTokenBtn').addEventListener('click', async () => {
+    if (!confirm('토큰을 삭제하면 이 기기에서는 더 이상 게시되지 않습니다. 계속할까요?')) return;
+    await GolfDB.setSetting('githubToken', '');
+    location.reload();
+  });
+
+  document.getElementById('publishNowBtn').addEventListener('click', async () => {
+    await publishInBackground();
   });
 }
 

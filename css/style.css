@@ -221,3 +221,16 @@ table {
   font-size: 0.85rem;
   color: #1b5e3a;
 }
+
+.status-bar {
+  background: #e9eef0;
+  color: #1b5e3a;
+  font-size: 0.85rem;
+  padding: 8px 12px;
+  text-align: center;
+}
+
+.status-bar.error {
+  background: #fdecea;
+  color: #b3261e;
+}
